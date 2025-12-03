@@ -146,8 +146,8 @@ a {
 
 .hero {
   position: relative;
-  min-height: 120vh;
-  padding: 140px 28px 120px;
+  min-height: 100vh;
+  padding: 120px 28px 80px;
   overflow: hidden;
 }
 
@@ -157,7 +157,13 @@ a {
   display: grid;
   grid-template-columns: 1.05fr 1fr;
   gap: 24px;
-  align-items: center;
+  align-items: stretch;
+  padding: 24px;
+  background: rgba(7, 12, 26, 0.7);
+  border: 1px solid var(--border);
+  border-radius: 28px;
+  box-shadow: 0 25px 90px rgba(0, 0, 0, 0.38);
+  backdrop-filter: blur(14px);
 }
 
 .hero-overlay {
@@ -165,43 +171,17 @@ a {
   z-index: 3;
   max-width: 720px;
   padding: 28px;
-  background: rgba(7, 12, 26, 0.65);
-  border: 1px solid var(--border);
-  border-radius: 24px;
-  box-shadow: 0 25px 80px rgba(0, 0, 0, 0.35);
-  backdrop-filter: blur(12px);
-}
-
-.hero-logo {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 14px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid var(--border);
-  margin-bottom: 14px;
-}
-
-.hero-logo img {
-  height: 28px;
-  width: 28px;
-}
-
-.hero-logo span {
-  font-weight: 700;
-  letter-spacing: -0.01em;
+  background: rgba(7, 12, 26, 0.25);
+  border-radius: 18px;
 }
 
 .flow-panel {
   position: relative;
   background: radial-gradient(circle at 18% 25%, rgba(100, 240, 255, 0.12), transparent 45%),
     radial-gradient(circle at 80% 30%, rgba(255, 127, 95, 0.12), transparent 50%),
-    rgba(7, 12, 26, 0.4);
-  border: 1px solid var(--border);
-  border-radius: 24px;
+    rgba(7, 12, 26, 0.25);
+  border-radius: 18px;
   overflow: hidden;
-  box-shadow: 0 25px 80px rgba(0, 0, 0, 0.35);
   min-height: 520px;
 }
 
@@ -210,42 +190,6 @@ a {
   width: 100%;
   height: 100%;
   filter: drop-shadow(0 10px 30px rgba(0, 0, 0, 0.45));
-}
-
-.flow-label {
-  position: absolute;
-  top: 16px;
-  left: 16px;
-  padding: 8px 12px;
-  border-radius: 12px;
-  border: 1px solid var(--border);
-  background: rgba(5, 9, 20, 0.65);
-  font-size: 13px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: #c5d8ff;
-  z-index: 4;
-}
-
-.flow-caption {
-  position: absolute;
-  bottom: 14px;
-  right: 18px;
-  font-size: 13px;
-  color: #9cb5dd;
-  background: rgba(5, 9, 20, 0.6);
-  padding: 10px 12px;
-  border-radius: 12px;
-  border: 1px solid var(--border);
-  z-index: 4;
-}
-
-.eyebrow {
-  text-transform: uppercase;
-  letter-spacing: 0.2em;
-  font-size: 11px;
-  color: rgba(255, 255, 255, 0.6);
-  margin-bottom: 12px;
 }
 
 .hero-title {
@@ -272,26 +216,10 @@ a {
   color: #9cb5dd;
 }
 
-.scroll-indicator {
-  position: absolute;
-  bottom: 28px;
-  left: 50%;
-  transform: translateX(-50%);
-  color: #c5d8ff;
-  font-size: 14px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  padding: 10px 12px;
-  border-radius: 20px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid var(--border);
-  z-index: 2;
-}
-
 .scroll-stack {
   position: relative;
   z-index: 2;
-  margin: 40px auto 120px;
+  margin: 10px auto 90px;
   max-width: 1200px;
   padding: 0 28px;
   display: grid;
