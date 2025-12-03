@@ -302,22 +302,14 @@ function simulateField() {
     ];
   }
 
-  function ellipseSDF(px, py) {
-    const dx = (px - foilCx) / a;
-    const dy = (py - foilCy) / b;
-    return Math.hypot(dx, dy) - 1.0;
-  }
-
+  // Analytic potential flow: uniform + doublet (cylinder) in stretched coords
   function sampleFlow(px, py) {
     const xs = (px - foilCx) / a;
     const ys = (py - foilCy) / b;
 
-    const r = Math.hypot(xs, ys);
-    const R = 1.0; // cylinder radius in stretched space
-
-    if (r <= R) {
-      return { vx: 0.0, vy: 0.0, phi: 0.0 };
-    }
+    const R = 1.0;                    // cylinder radius in stretched space
+    let r = Math.hypot(xs, ys);       // distance in stretched coords
+    if (r < R + 1e-3) r = R + 1e-3;   // avoid singularity at center
 
     const theta = Math.atan2(ys, xs);
 
@@ -330,9 +322,11 @@ function simulateField() {
     const vx_s = v_r * cosT - v_t * sinT;
     const vy_s = v_r * sinT + v_t * cosT;
 
+    // Map velocities back to world coords
     const vx = vx_s;
     const vy = vy_s * (b / a);
 
+    // Potential (for streamlines)
     const phi = U * (r + (R * R) / r) * Math.cos(theta);
 
     return { vx, vy, phi };
@@ -344,16 +338,6 @@ function simulateField() {
       const id4 = id * 4;
 
       const [wx, wy] = worldCoord(x, y);
-
-      const sdf = ellipseSDF(wx, wy);
-      if (sdf < 0.0) {
-        data[id4 + 0] = 0.0;
-        data[id4 + 1] = 0.0;
-        data[id4 + 2] = 0.0;
-        data[id4 + 3] = 0.0;
-        continue;
-      }
-
       const { vx, vy, phi } = sampleFlow(wx, wy);
 
       const mag = Math.hypot(vx, vy);
