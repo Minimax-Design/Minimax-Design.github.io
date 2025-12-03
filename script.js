@@ -1,188 +1,332 @@
-const canvas = document.getElementById('flowCanvas');
-const ctx = canvas.getContext('2d');
+const flowPanel = document.getElementById('flowPanel');
+let gl;
+let shaderProgram;
+let buffer;
+let uTime;
+let uRes;
+let uField;
+let uFieldSize;
+let uMagMax;
+let uDomainMin;
+let uDomainMax;
+let fieldTexture;
+let lastFrame = 0;
 
-let w = 0;
-let h = 0;
-let dpr = 1;
-let particles = [];
-let lastTime = 0;
+const vertexSrc = `
+attribute vec2 position;
+void main() {
+  gl_Position = vec4(position, 0.0, 1.0);
+}
+`;
 
-class Particle {
-  constructor(initial = false) {
-    this.reset(initial);
+// Fragment shader: visualizes steady potential flow around an airfoil-like body
+const fragmentSrc = `
+precision highp float;
+
+uniform vec2 u_res;
+uniform float u_time;
+uniform sampler2D u_field;
+uniform vec2 u_domainMin;
+uniform vec2 u_domainMax;
+uniform float u_magMax;
+
+// Map screen pixel -> world coordinates (simulation domain)
+vec2 screenToWorld(vec2 frag) {
+  vec2 uv = frag / u_res;             // [0,1]x[0,1]
+  return mix(u_domainMin, u_domainMax, uv);
+}
+
+// Simple “airfoil” SDF: stretched circle with sharp trailing edge
+float airfoilSDF(vec2 p) {
+  // Must match the geometry used in JS simulateField()
+  vec2 c = vec2(0.0, 0.0);
+  float chord    = 1.2;   // length in x
+  float thickness = 0.25; // max thickness in y
+
+  vec2 d = (p - c) / vec2(chord * 0.5, thickness * 0.5);
+  float body = length(d) - 1.0;
+
+  // Sharpen trailing edge
+  float sharp = (p.x - c.x) - chord * 0.5;
+  return max(body, sharp);
+}
+
+// CFD-ish color ramp (blue -> cyan -> green -> yellow -> red)
+vec3 jet(float t) {
+  t = clamp(t, 0.0, 1.0);
+  return vec3(
+    smoothstep(0.35, 0.8, t),
+    smoothstep(0.0, 0.55, t) * (1.0 - smoothstep(0.75, 1.0, t)) + smoothstep(0.45, 0.9, t),
+    1.0 - smoothstep(0.2, 0.7, t)
+  );
+}
+
+void main() {
+  vec2 frag = gl_FragCoord.xy;
+  vec2 p    = screenToWorld(frag);
+
+  // Sample precomputed field: (vx, vy, |v|, phi)
+  vec2 uvField = (p - u_domainMin) / (u_domainMax - u_domainMin);
+  uvField = clamp(uvField, vec2(0.0), vec2(1.0));
+  vec4 field = texture2D(u_field, uvField);
+
+  vec2 v   = field.xy;
+  float mag = field.z;
+  float phi = field.w;
+
+  // Base color from speed
+  float n = clamp(mag / u_magMax, 0.0, 1.0);
+  vec3 col = jet(n);
+
+  // Draw potential-flow streamlines (iso-contours of phi)
+  // Small time scroll to make them drift to the right
+  float t = u_time * 0.0004;
+  float iso = abs(fract((phi - t) * 10.0) - 0.5);
+  float lines = smoothstep(0.45, 0.5, 0.5 - iso);  // thin white-ish lines
+  col = mix(col, vec3(1.0), lines * 0.5);
+
+  // Airfoil occlusion and slight glow
+  float dAir = airfoilSDF(p);
+  float bodyMask = smoothstep(-0.002, 0.002, -dAir);
+  float glow = exp(-abs(dAir) * 40.0);
+
+  col = mix(col, vec3(0.02, 0.02, 0.02), bodyMask);
+  col += vec3(0.6, 0.8, 1.0) * glow * 0.2;
+
+  // Subtle grain so it doesn’t look too flat
+  vec2 ncoord = frag / u_res * 256.0;
+  float noise = fract(sin(dot(ncoord, vec2(12.9898,78.233))) * 43758.5453);
+  col += (noise - 0.5) * 0.02;
+
+  gl_FragColor = vec4(col, 1.0);
+}
+`;
+
+function createShader(glCtx, source, type) {
+  const shader = glCtx.createShader(type);
+  glCtx.shaderSource(shader, source);
+  glCtx.compileShader(shader);
+  if (!glCtx.getShaderParameter(shader, glCtx.COMPILE_STATUS)) {
+    console.error(glCtx.getShaderInfoLog(shader));
+    glCtx.deleteShader(shader);
+    return null;
+  }
+  return shader;
+}
+
+function initFlowScene() {
+  if (!flowPanel) return;
+  const canvas = document.createElement('canvas');
+  canvas.className = 'flow-canvas';
+  flowPanel.appendChild(canvas);
+  gl = canvas.getContext('webgl');
+  if (!gl) return;
+
+  const floatExt = gl.getExtension('OES_texture_float');
+  if (!floatExt) {
+    console.warn('No float textures; fallback look may differ.');
   }
 
-  reset(initial = false) {
-    this.x = Math.random() * w;
-    this.y = Math.random() * h;
-    this.prevX = this.x;
-    this.prevY = this.y;
-    this.depth = 0.35 + Math.random() * 0.65;
-    this.life = initial ? Math.random() * 100 : 0;
+  const vs = createShader(gl, vertexSrc, gl.VERTEX_SHADER);
+  const fs = createShader(gl, fragmentSrc, gl.FRAGMENT_SHADER);
+  shaderProgram = gl.createProgram();
+  gl.attachShader(shaderProgram, vs);
+  gl.attachShader(shaderProgram, fs);
+  gl.linkProgram(shaderProgram);
+  if (!gl.getProgramParameter(shaderProgram, gl.LINK_STATUS)) {
+    console.error('Shader link failed:', gl.getProgramInfoLog(shaderProgram));
+    return;
+  }
+  gl.useProgram(shaderProgram);
+
+  buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  const vertices = new Float32Array([
+    -1, -1,
+    3, -1,
+    -1, 3
+  ]);
+  gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+
+  const positionLocation = gl.getAttribLocation(shaderProgram, 'position');
+  gl.enableVertexAttribArray(positionLocation);
+  gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, 0, 0);
+
+  uTime = gl.getUniformLocation(shaderProgram, 'u_time');
+  uRes = gl.getUniformLocation(shaderProgram, 'u_res');
+  uField = gl.getUniformLocation(shaderProgram, 'u_field');
+  uFieldSize = gl.getUniformLocation(shaderProgram, 'u_fieldSize');
+  uMagMax = gl.getUniformLocation(shaderProgram, 'u_magMax');
+  uDomainMin = gl.getUniformLocation(shaderProgram, 'u_domainMin');
+  uDomainMax = gl.getUniformLocation(shaderProgram, 'u_domainMax');
+
+  setupFieldTexture();
+  gl.uniform1i(uField, 0);
+
+  resizeFlow();
+  lastFrame = performance.now();
+  requestAnimationFrame(renderFrame);
+  window.addEventListener('resize', resizeFlow);
+}
+
+function resizeFlow() {
+  if (!gl || !flowPanel) return;
+  const { clientWidth, clientHeight } = flowPanel;
+  const canvas = gl.canvas;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = clientWidth * dpr;
+  canvas.height = clientHeight * dpr;
+  canvas.style.width = `${clientWidth}px`;
+  canvas.style.height = `${clientHeight}px`;
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.uniform2f(uRes, canvas.width, canvas.height);
+}
+
+function renderFrame(now) {
+  const dt = Math.min(60, now - lastFrame) || 16;
+  lastFrame = now;
+  gl.uniform1f(uTime, now);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, fieldTexture);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  requestAnimationFrame(renderFrame);
+}
+
+function setupFieldTexture() {
+  const sim = simulateField();
+  const { width, height, data, magMax, domainMin, domainMax } = sim;
+  fieldTexture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, fieldTexture);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.FLOAT, data);
+
+  gl.uniform2f(uFieldSize, width, height);
+  gl.uniform1f(uMagMax, magMax);
+  gl.uniform2f(uDomainMin, domainMin[0], domainMin[1]);
+  gl.uniform2f(uDomainMax, domainMax[0], domainMax[1]);
+}
+
+// Analytic potential flow field: uniform left->right flow around a stretched cylinder (airfoil-like)
+function simulateField() {
+  const W = 260;
+  const H = 130;
+
+  // World domain (in meters-ish units)
+  const domainMin = [-2.5, -1.0];
+  const domainMax = [ 2.5,  1.0];
+
+  const dx = (domainMax[0] - domainMin[0]) / (W - 1);
+  const dy = (domainMax[1] - domainMin[1]) / (H - 1);
+
+  // Airfoil geometry (must match shader SDF)
+  const foilCx = 0.0;
+  const foilCy = 0.0;
+  const chord = 1.2;
+  const thickness = 0.25;
+
+  const a = chord * 0.5;     // semi-chord
+  const b = thickness * 0.5; // semi-thickness
+
+  // Uniform free-stream speed (left -> right)
+  const U = 1.0;
+
+  const data = new Float32Array(W * H * 4);
+  let magMax = 1e-4;
+
+  function worldCoord(x, y) {
+    return [
+      domainMin[0] + x * dx,
+      domainMin[1] + y * dy
+    ];
   }
 
-  step(dt, t) {
-    this.prevX = this.x;
-    this.prevY = this.y;
-    const field = vectorField(this.x, this.y, t, this.depth);
-    const speed = (0.35 + this.depth) * dt;
-    this.x += field.vx * speed;
-    this.y += field.vy * speed;
-    this.life += dt;
+  // Same SDF as shader, in JS
+  function airfoilSDFGrid(px, py) {
+    const dX = (px - foilCx) / a;
+    const dY = (py - foilCy) / b;
+    const body = Math.hypot(dX, dY) - 1.0;
+    const sharp = (px - foilCx) - chord * 0.5;
+    return Math.max(body, sharp);
+  }
 
-    if (this.x < -60 || this.x > w + 60 || this.y < -60 || this.y > h + 60 || this.life > 240) {
-      this.reset();
+  // Analytic potential flow: uniform flow + doublet (cylinder), in stretched coords
+  function sampleFlow(px, py) {
+    // Stretch to make an ellipse: map world -> cylinder plane
+    const xs = (px - foilCx) / a;
+    const ys = (py - foilCy) / b;
+
+    const r = Math.hypot(xs, ys);
+    const R = 1.0; // radius of the "cylinder" in stretched space
+
+    if (r <= R) {
+      // Inside the body -> solid region
+      return { inside: true, vx: 0.0, vy: 0.0, phi: 0.0 };
     }
 
-    this.draw(t);
+    const theta = Math.atan2(ys, xs);
+
+    // Classic potential flow around a cylinder
+    // v_r and v_theta in the cylinder frame
+    const v_r = U * (1.0 - (R * R) / (r * r)) * Math.cos(theta);
+    const v_t = -U * (1.0 + (R * R) / (r * r)) * Math.sin(theta);
+
+    // Convert to Cartesian in stretched space
+    const cosT = Math.cos(theta);
+    const sinT = Math.sin(theta);
+
+    const vx_s = v_r * cosT - v_t * sinT;
+    const vy_s = v_r * sinT + v_t * cosT;
+
+    // Roughly map velocities back to world: X is unchanged, Y re-scaled
+    const vx = vx_s;
+    const vy = vy_s * (b / a);
+
+    // Potential (up to a constant) – useful for iso-contour spacing
+    const phi = U * (r + (R * R) / r) * Math.cos(theta);
+
+    return { inside: false, vx, vy, phi };
   }
 
-  draw(t) {
-    const hue = 190 + this.depth * 70 + Math.sin(t * 0.001 + this.x * 0.01) * 30;
-    const alpha = 0.22 + this.depth * 0.2;
-    ctx.strokeStyle = `hsla(${hue}, 80%, 70%, ${alpha})`;
-    ctx.lineWidth = 1 + this.depth * 1.4;
-    ctx.beginPath();
-    ctx.moveTo(this.prevX, this.prevY);
-    ctx.lineTo(this.x, this.y);
-    ctx.stroke();
-  }
-}
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const id = y * W + x;
+      const id4 = id * 4;
 
-function vectorField(x, y, t, depth) {
-  const cx = w * 0.5;
-  const cy = h * 0.55;
-  const dx = x - cx;
-  const dy = y - cy;
-  const dist = Math.hypot(dx, dy) + 0.001;
-  const swirl = Math.sin(t * 0.001 + dx * 0.01) * 0.5 + Math.cos(t * 0.0012 + dy * 0.008) * 0.4;
-  const angle = Math.atan2(dy, dx) + swirl * 0.55 + (dy > 0 ? -0.3 : 0.3);
-  const falloff = Math.min(1.2, 140 / (dist + 80));
-  const magnitude = (0.18 + depth * 0.45 + falloff * 0.4) * 22;
-  return {
-    vx: Math.cos(angle) * magnitude,
-    vy: Math.sin(angle) * magnitude
-  };
-}
+      const [wx, wy] = worldCoord(x, y);
 
-function resize() {
-  w = canvas.clientWidth;
-  h = canvas.clientHeight;
-  dpr = window.devicePixelRatio || 1;
-  canvas.width = w * dpr;
-  canvas.height = h * dpr;
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  particles = new Array(320).fill(null).map(() => new Particle(true));
-}
-
-function drawBackdrop(t) {
-  ctx.clearRect(0, 0, w, h);
-  const gradient = ctx.createLinearGradient(0, 0, 0, h);
-  gradient.addColorStop(0, 'rgba(5, 9, 20, 0.75)');
-  gradient.addColorStop(1, 'rgba(5, 9, 20, 0.45)');
-  ctx.fillStyle = gradient;
-  ctx.fillRect(0, 0, w, h);
-
-  ctx.save();
-  drawRibbons(t);
-  ctx.restore();
-}
-
-function drawRibbons(t) {
-  ctx.globalAlpha = 0.7;
-  const bands = 6;
-  for (let i = 0; i < bands; i++) {
-    const color = i % 2 === 0 ? 'rgba(100,240,255,0.16)' : 'rgba(255,127,95,0.14)';
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1.1 + i * 0.25;
-    ctx.beginPath();
-    for (let x = -40; x <= w + 40; x += w / 28) {
-      const baseY = h * 0.55 + (i - bands / 2) * 26;
-      const y =
-        baseY +
-        Math.sin(t * 0.001 + x * 0.01 + i) * 18 +
-        Math.cos(t * 0.0006 + x * 0.014) * 9;
-      if (x === -40) {
-        ctx.moveTo(x, y);
-      } else {
-        ctx.lineTo(x, y);
+      const sdf = airfoilSDFGrid(wx, wy);
+      if (sdf < 0.0) {
+        // Inside the foil: zero velocity, just mark as solid
+        data[id4 + 0] = 0.0;
+        data[id4 + 1] = 0.0;
+        data[id4 + 2] = 0.0;
+        data[id4 + 3] = 0.0;
+        continue;
       }
+
+      const { inside, vx, vy, phi } = sampleFlow(wx, wy);
+
+      const mag = Math.hypot(vx, vy);
+      magMax = Math.max(magMax, mag);
+
+      data[id4 + 0] = vx;
+      data[id4 + 1] = vy;
+      data[id4 + 2] = mag;
+      data[id4 + 3] = phi;
     }
-    ctx.stroke();
   }
-}
 
-function drawCraft(t) {
-  const cx = w * 0.5;
-  const cy = h * 0.55;
-  const length = Math.min(w * 0.45, 720);
-  const height = length * 0.25;
-
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate(Math.sin(t * 0.00025) * 0.03);
-
-  const glow = ctx.createRadialGradient(0, 0, length * 0.05, 0, 0, length * 0.75);
-  glow.addColorStop(0, 'rgba(100,240,255,0.35)');
-  glow.addColorStop(0.4, 'rgba(100,240,255,0.15)');
-  glow.addColorStop(1, 'rgba(5,9,20,0)');
-  ctx.fillStyle = glow;
-  ctx.beginPath();
-  ctx.ellipse(0, height * 0.1, length * 0.55, height * 0.9, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  const body = ctx.createLinearGradient(-length * 0.5, -height, length * 0.5, height);
-  body.addColorStop(0, '#102235');
-  body.addColorStop(0.4, '#173956');
-  body.addColorStop(0.6, '#0f2b43');
-  body.addColorStop(1, '#142a3f');
-  ctx.fillStyle = body;
-  ctx.beginPath();
-  ctx.moveTo(-length * 0.52, 0);
-  ctx.quadraticCurveTo(-length * 0.35, -height * 0.7, 0, -height * 0.88);
-  ctx.quadraticCurveTo(length * 0.35, -height * 0.7, length * 0.52, 0);
-  ctx.quadraticCurveTo(length * 0.35, height * 0.7, 0, height * 0.82);
-  ctx.quadraticCurveTo(-length * 0.35, height * 0.7, -length * 0.52, 0);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = 'rgba(255,255,255,0.32)';
-  ctx.beginPath();
-  ctx.moveTo(-length * 0.4, -height * 0.3);
-  ctx.quadraticCurveTo(0, -height * 0.55, length * 0.4, -height * 0.25);
-  ctx.stroke();
-
-  ctx.strokeStyle = 'rgba(100,240,255,0.7)';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(-length * 0.12, -height * 0.05);
-  ctx.quadraticCurveTo(0, -height * 0.2, length * 0.18, -height * 0.05);
-  ctx.stroke();
-
-  ctx.restore();
-}
-
-function loop(timestamp) {
-  const t = timestamp || 0;
-  const delta = Math.min(60, t - lastTime || 16);
-  const dt = delta / 16.67;
-  lastTime = t;
-
-  drawBackdrop(t);
-
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  particles.forEach((p) => p.step(dt, t));
-  ctx.restore();
-
-  drawCraft(t);
-
-  requestAnimationFrame(loop);
+  return { width: W, height: H, data, magMax, domainMin, domainMax };
 }
 
 function initScrollEffects() {
   const overlay = document.querySelector('.hero-overlay');
+  if (!overlay) return;
+
   const observer = new IntersectionObserver(
     (entries) => {
       entries.forEach((entry) => {
@@ -205,7 +349,6 @@ function initScrollEffects() {
   window.addEventListener('scroll', update);
 }
 
-resize();
+initFlowScene();
 initScrollEffects();
-requestAnimationFrame(loop);
-window.addEventListener('resize', resize);
+resizeFlow();
