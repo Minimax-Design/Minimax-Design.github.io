@@ -182,7 +182,6 @@ function loop(timestamp) {
 }
 
 function initScrollEffects() {
-  const tagline = document.getElementById('floatingTagline');
   const overlay = document.querySelector('.hero-overlay');
   const observer = new IntersectionObserver(
     (entries) => {
@@ -198,12 +197,6 @@ function initScrollEffects() {
   document.querySelectorAll('.reveal').forEach((el) => observer.observe(el));
 
   const update = () => {
-    const scrollable = document.body.scrollHeight - window.innerHeight;
-    const progress = scrollable > 0 ? window.scrollY / (scrollable * 0.75) : 0;
-    const clamped = Math.min(1, Math.max(0, progress));
-    tagline.style.opacity = 1 - clamped;
-    tagline.style.transform = `translateX(-50%) translateY(${clamped * -20}px)`;
-
     const parallax = window.scrollY * 0.08;
     overlay.style.transform = `translateY(${parallax}px)`;
   };
