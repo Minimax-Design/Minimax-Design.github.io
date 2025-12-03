@@ -7,6 +7,7 @@ let uRes;
 let uField;
 let uFieldSize;
 let uMagMax;
+let uMagMin;
 let uDomainMin;
 let uDomainMax;
 let fieldTexture;
@@ -19,7 +20,7 @@ void main() {
 }
 `;
 
-// Fragment shader: visualizes steady potential flow around an airfoil-like body
+// Fragment shader: potential flow, NACA-like airfoil, zoomed-in & new colors
 const fragmentSrc = `
 precision highp float;
 
@@ -29,6 +30,7 @@ uniform sampler2D u_field;
 uniform vec2 u_domainMin;
 uniform vec2 u_domainMax;
 uniform float u_magMax;
+uniform float u_magMin;
 
 // Map screen pixel -> world coordinates (simulation domain)
 vec2 screenToWorld(vec2 frag) {
@@ -36,29 +38,65 @@ vec2 screenToWorld(vec2 frag) {
   return mix(u_domainMin, u_domainMax, uv);
 }
 
-// Simple “airfoil” SDF: stretched circle with sharp trailing edge
+// Approximate NACA-like airfoil SDF (visual only)
+// chord ~ 1.2, centered at (0,0), x in [-0.6, 0.6]
 float airfoilSDF(vec2 p) {
-  // Must match the geometry used in JS simulateField()
   vec2 c = vec2(0.0, 0.0);
-  float chord    = 1.2;   // length in x
-  float thickness = 0.25; // max thickness in y
+  float chord    = 1.2;
+  p -= c;
 
-  vec2 d = (p - c) / vec2(chord * 0.5, thickness * 0.5);
-  float body = length(d) - 1.0;
+  float x = p.x / chord + 0.5; // 0..1 along chord
+  x = clamp(x, 0.0, 1.0);
 
-  // Sharpen trailing edge
-  float sharp = (p.x - c.x) - chord * 0.5;
-  return max(body, sharp);
+  // NACA 4-digit-ish thickness distribution (t ~ 0.12)
+  float t = 0.12;
+  float yt = 5.0 * t * (0.2969*sqrt(x) - 0.1260*x - 0.3516*x*x
+                        + 0.2843*x*x*x - 0.1015*x*x*x*x);
+
+  // Simple camber line (m, pCam)
+  float m = 0.02;
+  float pCam = 0.4;
+  float camber;
+  if (x < pCam)
+    camber = m/(pCam*pCam) * (2.0*pCam*x - x*x);
+  else
+    camber = m/((1.0-pCam)*(1.0-pCam)) * ((1.0-2.0*pCam) + 2.0*pCam*x - x*x);
+
+  float upper = camber + yt;
+  float lower = camber - yt;
+
+  float y = p.y;
+
+  float distUpper = y - upper;
+  float distLower = lower - y;
+  float distStrip = max(distUpper, distLower);
+
+  // small round caps at leading/trailing edge
+  float leading  = length(p - vec2(-0.5*chord, 0.0)) - 0.02;
+  float trailing = length(p - vec2( 0.5*chord, 0.0)) - 0.02;
+
+  float distCaps = min(leading, trailing);
+  return min(distStrip, distCaps);
 }
 
-// CFD-ish color ramp (blue -> cyan -> green -> yellow -> red)
-vec3 jet(float t) {
+// Smooth, cool color map: navy -> teal -> light grey
+vec3 flowColormap(float t) {
   t = clamp(t, 0.0, 1.0);
-  return vec3(
-    smoothstep(0.35, 0.8, t),
-    smoothstep(0.0, 0.55, t) * (1.0 - smoothstep(0.75, 1.0, t)) + smoothstep(0.45, 0.9, t),
-    1.0 - smoothstep(0.2, 0.7, t)
-  );
+  vec3 c1 = vec3(0.03, 0.06, 0.15);  // low speed: dark navy
+  vec3 c2 = vec3(0.0, 0.60, 0.78);   // mid speed: teal
+  vec3 c3 = vec3(0.94, 0.96, 0.95);  // high speed: light neutral
+  if (t < 0.5) {
+    return mix(c1, c2, t * 2.0);
+  } else {
+    return mix(c2, c3, (t - 0.5) * 2.0);
+  }
+}
+
+// Simple hash-noise
+float hash(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
 }
 
 void main() {
@@ -70,33 +108,49 @@ void main() {
   uvField = clamp(uvField, vec2(0.0), vec2(1.0));
   vec4 field = texture2D(u_field, uvField);
 
-  vec2 v   = field.xy;
+  vec2 v    = field.xy;
   float mag = field.z;
   float phi = field.w;
 
-  // Base color from speed
-  float n = clamp(mag / u_magMax, 0.0, 1.0);
-  vec3 col = jet(n);
+  // Time in seconds
+  float tSec = u_time * 0.001;
 
-  // Draw potential-flow streamlines (iso-contours of phi)
-  // Small time scroll to make them drift to the right
-  float t = u_time * 0.0004;
-  float iso = abs(fract((phi - t) * 10.0) - 0.5);
-  float lines = smoothstep(0.45, 0.5, 0.5 - iso);  // thin white-ish lines
-  col = mix(col, vec3(1.0), lines * 0.5);
+  // Flow factor: 0 until 1s, ramps to 1 by 2s
+  float flowFactor = smoothstep(1.0, 2.0, tSec);
 
-  // Airfoil occlusion and slight glow
+  // Color from velocity magnitude (auto-contrast using min/max)
+  float denom = max(u_magMax - u_magMin, 1e-5);
+  float n = clamp((mag - u_magMin) / denom, 0.0, 1.0);
+  n = pow(n, 0.6); // a bit of gamma to emphasize variations
+  vec3 col = flowColormap(n);
+
+  // Moving streamlines: iso-contours of phi
+  float scroll = max(0.0, tSec - 1.0) * flowFactor;
+  float iso = abs(fract((phi - scroll * 0.8) * 10.0) - 0.5);
+  float lines = smoothstep(0.48, 0.5, 0.5 - iso);
+  col = mix(col, vec3(1.0), lines * 0.35 * flowFactor);
+
+  // Advection-like noise streaks that move with v
+  vec2 advCoord = p - v * 0.35 * max(0.0, tSec - 1.0);
+  float noise1 = hash(advCoord * 40.0);
+  float noise2 = hash(advCoord * 80.0 + 13.7);
+  float streak = smoothstep(0.75, 1.0, noise1 * 0.6 + noise2 * 0.4);
+  col += vec3(0.25, 0.4, 0.5) * streak * 0.25 * flowFactor;
+
+  // Airfoil occlusion & glow
   float dAir = airfoilSDF(p);
-  float bodyMask = smoothstep(-0.002, 0.002, -dAir);
+  float bodyMask = smoothstep(-0.003, 0.003, -dAir);
+  float inner = clamp(-dAir / 0.03, 0.0, 1.0);  // lighter towards center
+  vec3 bodyCol = mix(vec3(0.03, 0.03, 0.03), vec3(0.18, 0.18, 0.20), inner);
   float glow = exp(-abs(dAir) * 40.0);
 
-  col = mix(col, vec3(0.02, 0.02, 0.02), bodyMask);
-  col += vec3(0.6, 0.8, 1.0) * glow * 0.2;
+  col = mix(col, bodyCol, bodyMask);
+  col += vec3(0.55, 0.85, 1.0) * glow * 0.22;
 
-  // Subtle grain so it doesn’t look too flat
-  vec2 ncoord = frag / u_res * 256.0;
-  float noise = fract(sin(dot(ncoord, vec2(12.9898,78.233))) * 43758.5453);
-  col += (noise - 0.5) * 0.02;
+  // Subtle static grain
+  vec2 gcoord = frag / u_res * 256.0;
+  float g = hash(gcoord);
+  col += (g - 0.5) * 0.02;
 
   gl_FragColor = vec4(col, 1.0);
 }
@@ -157,6 +211,7 @@ function initFlowScene() {
   uField = gl.getUniformLocation(shaderProgram, 'u_field');
   uFieldSize = gl.getUniformLocation(shaderProgram, 'u_fieldSize');
   uMagMax = gl.getUniformLocation(shaderProgram, 'u_magMax');
+  uMagMin = gl.getUniformLocation(shaderProgram, 'u_magMin');
   uDomainMin = gl.getUniformLocation(shaderProgram, 'u_domainMin');
   uDomainMax = gl.getUniformLocation(shaderProgram, 'u_domainMax');
 
@@ -185,7 +240,7 @@ function resizeFlow() {
 function renderFrame(now) {
   const dt = Math.min(60, now - lastFrame) || 16;
   lastFrame = now;
-  gl.uniform1f(uTime, now);
+  gl.uniform1f(uTime, now);          // ms
   gl.activeTexture(gl.TEXTURE0);
   gl.bindTexture(gl.TEXTURE_2D, fieldTexture);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -194,7 +249,7 @@ function renderFrame(now) {
 
 function setupFieldTexture() {
   const sim = simulateField();
-  const { width, height, data, magMax, domainMin, domainMax } = sim;
+  const { width, height, data, magMax, magMin, domainMin, domainMax } = sim;
   fieldTexture = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, fieldTexture);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
@@ -206,23 +261,25 @@ function setupFieldTexture() {
 
   gl.uniform2f(uFieldSize, width, height);
   gl.uniform1f(uMagMax, magMax);
+  gl.uniform1f(uMagMin, magMin);
   gl.uniform2f(uDomainMin, domainMin[0], domainMin[1]);
   gl.uniform2f(uDomainMax, domainMax[0], domainMax[1]);
 }
 
-// Analytic potential flow field: uniform left->right flow around a stretched cylinder (airfoil-like)
+// Analytic potential flow: uniform left->right flow around a stretched cylinder.
+// Domain is chosen so the airfoil takes ~50% of the window width.
 function simulateField() {
   const W = 260;
   const H = 130;
 
-  // World domain (in meters-ish units)
-  const domainMin = [-2.5, -1.0];
-  const domainMax = [ 2.5,  1.0];
+  // Smaller world domain -> zoomed view
+  const domainMin = [-1.2, -0.6];
+  const domainMax = [ 1.2,  0.6];
 
   const dx = (domainMax[0] - domainMin[0]) / (W - 1);
   const dy = (domainMax[1] - domainMin[1]) / (H - 1);
 
-  // Airfoil geometry (must match shader SDF)
+  // Elliptic "cylinder" geometry (centered at origin)
   const foilCx = 0.0;
   const foilCy = 0.0;
   const chord = 1.2;
@@ -236,6 +293,7 @@ function simulateField() {
 
   const data = new Float32Array(W * H * 4);
   let magMax = 1e-4;
+  let magMin = 1e9;
 
   function worldCoord(x, y) {
     return [
@@ -244,51 +302,40 @@ function simulateField() {
     ];
   }
 
-  // Same SDF as shader, in JS
-  function airfoilSDFGrid(px, py) {
-    const dX = (px - foilCx) / a;
-    const dY = (py - foilCy) / b;
-    const body = Math.hypot(dX, dY) - 1.0;
-    const sharp = (px - foilCx) - chord * 0.5;
-    return Math.max(body, sharp);
+  function ellipseSDF(px, py) {
+    const dx = (px - foilCx) / a;
+    const dy = (py - foilCy) / b;
+    return Math.hypot(dx, dy) - 1.0;
   }
 
-  // Analytic potential flow: uniform flow + doublet (cylinder), in stretched coords
   function sampleFlow(px, py) {
-    // Stretch to make an ellipse: map world -> cylinder plane
     const xs = (px - foilCx) / a;
     const ys = (py - foilCy) / b;
 
     const r = Math.hypot(xs, ys);
-    const R = 1.0; // radius of the "cylinder" in stretched space
+    const R = 1.0; // cylinder radius in stretched space
 
     if (r <= R) {
-      // Inside the body -> solid region
-      return { inside: true, vx: 0.0, vy: 0.0, phi: 0.0 };
+      return { vx: 0.0, vy: 0.0, phi: 0.0 };
     }
 
     const theta = Math.atan2(ys, xs);
 
-    // Classic potential flow around a cylinder
-    // v_r and v_theta in the cylinder frame
     const v_r = U * (1.0 - (R * R) / (r * r)) * Math.cos(theta);
     const v_t = -U * (1.0 + (R * R) / (r * r)) * Math.sin(theta);
 
-    // Convert to Cartesian in stretched space
     const cosT = Math.cos(theta);
     const sinT = Math.sin(theta);
 
     const vx_s = v_r * cosT - v_t * sinT;
     const vy_s = v_r * sinT + v_t * cosT;
 
-    // Roughly map velocities back to world: X is unchanged, Y re-scaled
     const vx = vx_s;
     const vy = vy_s * (b / a);
 
-    // Potential (up to a constant) – useful for iso-contour spacing
     const phi = U * (r + (R * R) / r) * Math.cos(theta);
 
-    return { inside: false, vx, vy, phi };
+    return { vx, vy, phi };
   }
 
   for (let y = 0; y < H; y++) {
@@ -298,9 +345,8 @@ function simulateField() {
 
       const [wx, wy] = worldCoord(x, y);
 
-      const sdf = airfoilSDFGrid(wx, wy);
+      const sdf = ellipseSDF(wx, wy);
       if (sdf < 0.0) {
-        // Inside the foil: zero velocity, just mark as solid
         data[id4 + 0] = 0.0;
         data[id4 + 1] = 0.0;
         data[id4 + 2] = 0.0;
@@ -308,10 +354,11 @@ function simulateField() {
         continue;
       }
 
-      const { inside, vx, vy, phi } = sampleFlow(wx, wy);
+      const { vx, vy, phi } = sampleFlow(wx, wy);
 
       const mag = Math.hypot(vx, vy);
       magMax = Math.max(magMax, mag);
+      magMin = Math.min(magMin, mag);
 
       data[id4 + 0] = vx;
       data[id4 + 1] = vy;
@@ -320,7 +367,9 @@ function simulateField() {
     }
   }
 
-  return { width: W, height: H, data, magMax, domainMin, domainMax };
+  if (!isFinite(magMin)) magMin = 0.0;
+
+  return { width: W, height: H, data, magMax, magMin, domainMin, domainMax };
 }
 
 function initScrollEffects() {

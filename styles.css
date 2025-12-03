@@ -296,6 +296,74 @@ a {
   gap: 10px;
 }
 
+.page-shell {
+  padding: 120px 28px 80px;
+  max-width: 1100px;
+  margin: 0 auto;
+}
+
+.page-hero {
+  margin-bottom: 32px;
+}
+
+.pricing-grid {
+  margin-top: 20px;
+}
+
+.price-card {
+  align-self: start;
+  gap: 16px;
+}
+
+.price-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.price-tag {
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.price-tag span {
+  font-size: 14px;
+  color: #9cb5dd;
+  margin-left: 4px;
+}
+
+.feature-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 8px;
+  color: #cfe2ff;
+}
+
+.feature-list li::before {
+  content: "•";
+  margin-right: 6px;
+  color: var(--glow-1);
+}
+
+.policy {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 18px;
+}
+
+.policy-block {
+  padding: 20px;
+  border-radius: var(--radius);
+  background: rgba(7, 12, 26, 0.6);
+  border: 1px solid var(--border);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.2);
+  display: grid;
+  gap: 8px;
+}
+
 .card h4 {
   font-size: 20px;
 }
